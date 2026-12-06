@@ -39,6 +39,59 @@ REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 CONFIG_DIR = os.path.join(os.getenv("APPDATA", os.path.expanduser("~")), APP_NAME)
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 
+TRANSLATIONS = {
+    "en": {
+        "sync_btn": "Sync Time",
+        "ready": "Ready.",
+        "syncing": "Syncing...",
+        "syncing_one": "Syncing {name}...",
+        "startup": "Start program on startup",
+        "minimized": "Start Minimized",
+        "sync_on_start": "Sync time on program start",
+        "resync_wake": "Re-sync after sleep/hibernation",
+        "aux_ok": "[Auxiliary Detected]",
+        "aux_bad": "[Unsupported/Damaged]",
+        "no_devices": "No Matrix boards detected. Check USB connection.",
+        "all_off": "All detected Matrix boards are toggled off.",
+        "synced": "Synced: {ts} ({summary})",
+        "sync_failed": "Sync failed: {exc}",
+        "sync_failed_one": "Sync failed ({name}): {exc}",
+        "not_found": "{name} not found.",
+        "switched_text": "{name}: switched to Text mode.",
+        "mode_failed": "{name} mode change failed: {exc}",
+        "mode_off": "Off",
+        "mode_num": "Mode {n}",
+        "tray_open": "Open",
+        "tray_sync": "Sync Time",
+        "tray_exit": "Exit",
+    },
+    "zh": {
+        "sync_btn": "同步时间",
+        "ready": "就绪。",
+        "syncing": "正在同步...",
+        "syncing_one": "正在同步 {name}...",
+        "startup": "开机自动启动",
+        "minimized": "启动时最小化到托盘",
+        "sync_on_start": "启动程序时自动同步",
+        "resync_wake": "休眠/唤醒后重新同步",
+        "aux_ok": "[已检测到副屏]",
+        "aux_bad": "[不支持/异常]",
+        "no_devices": "未检测到 Matrix 键盘，请检查 USB 连接。",
+        "all_off": "已检测到的 Matrix 键盘均已关闭同步。",
+        "synced": "已同步: {ts} ({summary})",
+        "sync_failed": "同步失败: {exc}",
+        "sync_failed_one": "同步失败 ({name}): {exc}",
+        "not_found": "未找到 {name}。",
+        "switched_text": "{name}: 已切换至文本模式。",
+        "mode_failed": "{name} 切换模式失败: {exc}",
+        "mode_off": "关闭",
+        "mode_num": "模式 {n}",
+        "tray_open": "打开",
+        "tray_sync": "同步时间",
+        "tray_exit": "退出",
+    },
+}
+
 # Win32 Power, Device, Session & IPC Constants
 WM_POWERBROADCAST = 0x0218
 PBT_APMRESUMESUSPEND = 0x0007
@@ -289,6 +342,7 @@ def default_enabled_for_pid(pid: int) -> bool:
 
 def load_config():
     defaults = {
+        "language": "en",
         "start_minimized": False,
         "sync_on_start": True,
         "resync_on_wake": True,
@@ -304,6 +358,8 @@ def load_config():
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
+        if data.get("language") in TRANSLATIONS:
+            defaults["language"] = data["language"]
         for key in ("start_minimized", "sync_on_start", "resync_on_wake"):
             if key in data:
                 defaults[key] = bool(data[key])
@@ -312,7 +368,6 @@ def load_config():
                 str(k).upper(): bool(v) for k, v in data["enabled_devices"].items()
             }
         else:
-            # One-time migration from legacy fixed-toggle config keys
             migrated = {}
             if "sync_my2k_80" in data:
                 migrated["4E80"] = bool(data["sync_my2k_80"])
@@ -410,7 +465,6 @@ def discover_matrix_devices():
     for info in grouped.values():
         info["aux_supported"] = probe_aux_support(info["paths"])
 
-    # Put NOSTATION first if connected, then sort remaining boards by name/PID
     return sorted(
         grouped.values(),
         key=lambda d: (0 if d["pid"] == NOSTATION_PID else 1, d["name"].lower(), d["pid"]),
@@ -485,7 +539,7 @@ def set_device_mode_by_pid(pid: int, name: str, mode: int):
     try:
         paths = get_paths_for_pid(pid)
         if not paths:
-            return False, f"{name} not found."
+            return False, "not_found", {"name": name}
         payload = build_mode_payload(mode)
         for path in paths:
             device = hid.device()
@@ -494,16 +548,16 @@ def set_device_mode_by_pid(pid: int, name: str, mode: int):
                 device.write(payload)
             finally:
                 device.close()
-        return True, f"{name}: switched to Text mode."
+        return True, "switched_text", {"name": name}
     except Exception as exc:
-        return False, f"{name} mode change failed: {exc}"
+        return False, "mode_failed", {"name": name, "exc": str(exc)}
 
 
 def sync_single_device_by_pid(pid: int, name: str):
     try:
         paths = get_paths_for_pid(pid)
         if not paths:
-            return False, f"{name} not found."
+            return False, "not_found", {"name": name}
         now = datetime.datetime.now()
         time_payload = build_time_payload(now)
         is_nostation = pid == NOSTATION_PID
@@ -514,23 +568,21 @@ def sync_single_device_by_pid(pid: int, name: str):
             restore_mode=is_nostation,
         )
         ts = now.strftime("%Y-%m-%d %H:%M:%S")
-        if is_nostation and prev_mode is not None:
-            mode_label = "Off" if prev_mode == 5 else f"Mode {prev_mode + 1}"
-            return True, f"Synced: {ts} ({name} ({mode_label}))"
-        return True, f"Synced: {ts} ({name})"
+        entries = [(name, prev_mode if is_nostation else None)]
+        return True, "synced", {"ts": ts, "entries": entries}
     except Exception as exc:
-        return False, f"Sync failed ({name}): {exc}"
+        return False, "sync_failed_one", {"name": name, "exc": str(exc)}
 
 
 def sync_enabled_devices(enabled_map: dict):
     try:
         devices = discover_matrix_devices()
         if not devices:
-            return False, "No Matrix boards detected. Check USB connection.", devices
+            return False, "no_devices", {}, devices
 
         now = datetime.datetime.now()
         time_payload = build_time_payload(now)
-        synced_labels = []
+        entries = []
 
         for dev in devices:
             default_on = default_enabled_for_pid(dev["pid"])
@@ -544,25 +596,20 @@ def sync_enabled_devices(enabled_map: dict):
                 post_time_delay=0.2 if is_nostation else 0.1,
                 restore_mode=is_nostation,
             )
+            entries.append((dev["name"], prev_mode if is_nostation else None))
 
-            if is_nostation and prev_mode is not None:
-                mode_label = "Off" if prev_mode == 5 else f"Mode {prev_mode + 1}"
-                synced_labels.append(f"{dev['name']} ({mode_label})")
-            else:
-                synced_labels.append(dev["name"])
-
-        if not synced_labels:
-            return False, "All detected Matrix boards are toggled off.", devices
+        if not entries:
+            return False, "all_off", {}, devices
 
         ts = now.strftime("%Y-%m-%d %H:%M:%S")
-        return True, f"Synced: {ts} ({', '.join(synced_labels)})", devices
+        return True, "synced", {"ts": ts, "entries": entries}, devices
     except Exception as exc:
-        return False, f"Sync failed: {exc}", None
+        return False, "sync_failed", {"exc": str(exc)}, None
 
 
 class App:
     WINDOW_WIDTH = 470
-    BASE_HEIGHT = 250
+    BASE_HEIGHT = 286
     ROW_HEIGHT = 30
 
     def __init__(self, root: tk.Tk):
@@ -579,6 +626,7 @@ class App:
                 pass
 
         self.config = load_config()
+        self.lang = self.config["language"]
         self._pending_wake_job = None
         self._pending_device_job = None
         self._pending_reconnect_job = None
@@ -586,9 +634,11 @@ class App:
         self._connected_pids = set()
         self._sync_lock = threading.Lock()
         self._rendered_signature = None
+        self._last_devices = []
         self._device_vars = {}
+        self._status_state = ("ready", {})
 
-        self.status_var = tk.StringVar(value="Ready.")
+        self.status_var = tk.StringVar(value=self.tr("ready"))
         self.startup_var = tk.BooleanVar(value=is_startup_enabled())
         self.minimized_var = tk.BooleanVar(value=self.config["start_minimized"])
         self.sync_on_start_var = tk.BooleanVar(value=self.config["sync_on_start"])
@@ -600,61 +650,99 @@ class App:
         frame = ttk.Frame(root, padding=16)
         frame.pack(fill="both", expand=True)
 
-        ttk.Button(
+        # Language switcher bar above Sync Time button
+        lang_bar = ttk.Frame(frame)
+        lang_bar.pack(fill="x", pady=(0, 10))
+
+        lang_box = tk.Frame(lang_bar, bg="#D1D5DB", bd=1)
+        lang_box.pack(side="right")
+
+        self.btn_en = tk.Button(
+            lang_box,
+            text="English",
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            command=lambda: self.set_language("en"),
+        )
+        self.btn_en.pack(side="left")
+
+        self.btn_zh = tk.Button(
+            lang_box,
+            text="中文",
+            relief="flat",
+            bd=0,
+            padx=12,
+            pady=3,
+            cursor="hand2",
+            command=lambda: self.set_language("zh"),
+        )
+        self.btn_zh.pack(side="left")
+
+        self.sync_btn = ttk.Button(
             frame,
-            text="Sync Time",
+            text=self.tr("sync_btn"),
             style="Big.TButton",
             command=self.run_sync,
-        ).pack(fill="x", pady=(0, 10))
+        )
+        self.sync_btn.pack(fill="x", pady=(0, 10))
 
         ttk.Label(frame, textvariable=self.status_var, wraplength=self.WINDOW_WIDTH - 40).pack(
             pady=(0, 12)
         )
 
-        ttk.Checkbutton(
+        self.chk_startup = ttk.Checkbutton(
             frame,
-            text="Start program on startup",
+            text=self.tr("startup"),
             variable=self.startup_var,
             command=self.on_startup_toggle,
-        ).pack(anchor="w", pady=2)
+        )
+        self.chk_startup.pack(anchor="w", pady=2)
 
-        ttk.Checkbutton(
+        self.chk_minimized = ttk.Checkbutton(
             frame,
-            text="Start Minimized",
+            text=self.tr("minimized"),
             variable=self.minimized_var,
             command=self.on_config_toggle,
-        ).pack(anchor="w", pady=2)
+        )
+        self.chk_minimized.pack(anchor="w", pady=2)
 
-        ttk.Checkbutton(
+        self.chk_sync_start = ttk.Checkbutton(
             frame,
-            text="Sync time on program start",
+            text=self.tr("sync_on_start"),
             variable=self.sync_on_start_var,
             command=self.on_config_toggle,
-        ).pack(anchor="w", pady=2)
+        )
+        self.chk_sync_start.pack(anchor="w", pady=2)
 
-        ttk.Checkbutton(
+        self.chk_resync_wake = ttk.Checkbutton(
             frame,
-            text="Re-sync after sleep/hibernation",
+            text=self.tr("resync_wake"),
             variable=self.resync_wake_var,
             command=self.on_config_toggle,
-        ).pack(anchor="w", pady=2)
+        )
+        self.chk_resync_wake.pack(anchor="w", pady=2)
 
         self.separator = ttk.Separator(frame, orient="horizontal")
         self.devices_frame = ttk.Frame(frame)
 
+        self._update_lang_buttons()
+
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
         self.root.bind("<Unmap>", self.on_unmap)
 
-        # System tray icon
+        # System tray icon (dynamic labels follow active language)
         self.tray_icon = pystray.Icon(
             APP_NAME,
             create_tray_icon_image(),
             "MatrixSync",
             menu=pystray.Menu(
-                pystray.MenuItem("Open", self._tray_open, default=True),
-                pystray.MenuItem("Sync Time", self._tray_sync),
+                pystray.MenuItem(lambda _: self.tr("tray_open"), self._tray_open, default=True),
+                pystray.MenuItem(lambda _: self.tr("tray_sync"), self._tray_sync),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("Exit", self._tray_exit),
+                pystray.MenuItem(lambda _: self.tr("tray_exit"), self._tray_exit),
             ),
         )
         threading.Thread(target=self.tray_icon.run, daemon=True).start()
@@ -679,6 +767,73 @@ class App:
         if self.sync_on_start_var.get():
             self.root.after(2000, self.run_sync)
 
+    def tr(self, key: str, **kwargs) -> str:
+        table = TRANSLATIONS.get(self.lang, TRANSLATIONS["en"])
+        template = table.get(key, TRANSLATIONS["en"].get(key, key))
+        return template.format(**kwargs) if kwargs else template
+
+    def _format_status(self, key: str, data: dict) -> str:
+        if key == "synced":
+            labels = []
+            for name, prev_mode in data["entries"]:
+                if prev_mode is None:
+                    labels.append(name)
+                elif prev_mode == 5:
+                    labels.append(f"{name} ({self.tr('mode_off')})")
+                else:
+                    labels.append(f"{name} ({self.tr('mode_num', n=prev_mode + 1)})")
+            return self.tr("synced", ts=data["ts"], summary=", ".join(labels))
+        return self.tr(key, **data)
+
+    def set_status_state(self, key: str, data: dict = None):
+        data = data or {}
+        self._status_state = (key, data)
+        self.status_var.set(self._format_status(key, data))
+
+    def _update_lang_buttons(self):
+        active_cfg = {
+            "bg": "#0078D4",
+            "fg": "#FFFFFF",
+            "activebackground": "#006CBE",
+            "activeforeground": "#FFFFFF",
+            "font": ("Segoe UI", 9, "bold"),
+        }
+        inactive_cfg = {
+            "bg": "#F3F4F6",
+            "fg": "#374151",
+            "activebackground": "#E5E7EB",
+            "activeforeground": "#111827",
+            "font": ("Segoe UI", 9, "normal"),
+        }
+        self.btn_en.configure(**(active_cfg if self.lang == "en" else inactive_cfg))
+        self.btn_zh.configure(**(active_cfg if self.lang == "zh" else inactive_cfg))
+
+    def set_language(self, lang: str):
+        if lang not in TRANSLATIONS or lang == self.lang:
+            return
+        self.lang = lang
+        self.config["language"] = lang
+        save_config(self.config)
+
+        self._update_lang_buttons()
+        self.sync_btn.configure(text=self.tr("sync_btn"))
+        self.chk_startup.configure(text=self.tr("startup"))
+        self.chk_minimized.configure(text=self.tr("minimized"))
+        self.chk_sync_start.configure(text=self.tr("sync_on_start"))
+        self.chk_resync_wake.configure(text=self.tr("resync_wake"))
+
+        key, data = self._status_state
+        self.status_var.set(self._format_status(key, data))
+
+        # Re-render device rows so status tags switch language immediately
+        self._rendered_signature = None
+        self.refresh_devices(self._last_devices, trigger_reconnect_sync=False)
+
+        try:
+            self.tray_icon.update_menu()
+        except Exception:
+            pass
+
     def refresh_devices_async(self, trigger_reconnect_sync: bool = False):
         def _probe_worker():
             with self._sync_lock:
@@ -697,6 +852,7 @@ class App:
             self.refresh_devices_async(trigger_reconnect_sync=trigger_reconnect_sync)
             return
 
+        self._last_devices = devices
         current_pids = {d["pid_key"] for d in devices}
         newly_connected = [d for d in devices if d["pid_key"] not in self._connected_pids]
         self._connected_pids = current_pids
@@ -711,7 +867,10 @@ class App:
             if queued:
                 self.schedule_reconnect_sync()
 
-        signature = tuple((d["pid_key"], d["name"], d["aux_supported"]) for d in devices)
+        signature = (
+            self.lang,
+            tuple((d["pid_key"], d["name"], d["aux_supported"]) for d in devices),
+        )
         if signature == self._rendered_signature:
             return
         self._rendered_signature = signature
@@ -744,7 +903,7 @@ class App:
 
             ttk.Label(row, text=name).pack(side="left")
 
-            tag_text = "[Auxiliary Detected]" if aux_ok else "[Unsupported/Damaged]"
+            tag_text = self.tr("aux_ok") if aux_ok else self.tr("aux_bad")
             tag_color = "#107C10" if aux_ok else "#C42B1C"
             ttk.Label(row, text=tag_text, foreground=tag_color).pack(side="left", padx=(6, 0))
 
@@ -783,9 +942,9 @@ class App:
         def _worker():
             with self._sync_lock:
                 for pid, name in targets:
-                    self.root.after(0, lambda n=name: self.status_var.set(f"Syncing {n}..."))
-                    _, msg = sync_single_device_by_pid(pid, name)
-                    self.root.after(0, lambda m=msg: self.status_var.set(m))
+                    self.root.after(0, lambda n=name: self.set_status_state("syncing_one", {"name": n}))
+                    _, key, data = sync_single_device_by_pid(pid, name)
+                    self.root.after(0, lambda k=key, d=data: self.set_status_state(k, d))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -809,16 +968,16 @@ class App:
         if is_on:
             def _sync_one():
                 with self._sync_lock:
-                    self.root.after(0, lambda: self.status_var.set(f"Syncing {name}..."))
-                    _, msg = sync_single_device_by_pid(pid, name)
-                    self.root.after(0, lambda m=msg: self.status_var.set(m))
+                    self.root.after(0, lambda: self.set_status_state("syncing_one", {"name": name}))
+                    _, key, data = sync_single_device_by_pid(pid, name)
+                    self.root.after(0, lambda k=key, d=data: self.set_status_state(k, d))
 
             threading.Thread(target=_sync_one, daemon=True).start()
         elif pid != NOSTATION_PID:
             def _revert_text():
                 with self._sync_lock:
-                    _, msg = set_device_mode_by_pid(pid, name, TEXT_MODE)
-                    self.root.after(0, lambda m=msg: self.status_var.set(m))
+                    _, key, data = set_device_mode_by_pid(pid, name, TEXT_MODE)
+                    self.root.after(0, lambda k=key, d=data: self.set_status_state(k, d))
 
             threading.Thread(target=_revert_text, daemon=True).start()
 
@@ -829,9 +988,9 @@ class App:
             if not self._sync_lock.acquire(blocking=False):
                 return
             try:
-                self.root.after(0, lambda: self.status_var.set("Syncing..."))
-                _, msg, devices = sync_enabled_devices(enabled_snapshot)
-                self.root.after(0, lambda m=msg: self.status_var.set(m))
+                self.root.after(0, lambda: self.set_status_state("syncing"))
+                _, key, data, devices = sync_enabled_devices(enabled_snapshot)
+                self.root.after(0, lambda k=key, d=data: self.set_status_state(k, d))
                 if devices is not None:
                     self.root.after(0, lambda d=devices: self.refresh_devices(d))
             finally:
