@@ -9,6 +9,6 @@ Coded by human with AI assistance in decompiling and analysing the keyboards' fi
 <br><br>
 This is a simple program that automatically detects all and any MatrixLab keyboards dynamically and correct their internal clock without the user needing to use VIAL to manually sync it each time. This also covers post-hibernations/sleep modes.
 <br><br>
-It is designed in a way that it will detect all and any MatrixLab keyboards regardless of if they have OLED screens or not. If they don't, the program will simply tell you that they aren't supported, or the screens are damaged.
+It is designed in a way that it will dynamicaly detect all and any MatrixLab keyboards regardless if they have an OLED screen or not. If they don't, the program will simply tell you that they aren't supported, or if the screen is damaged.
 <br><br>
 You can simply let it start on startup in the background, or open it up to sync them manually or disable them.
