@@ -24,12 +24,13 @@ FALLBACK_NAMES = {
     0x1999: "MY-2K 1999",
 }
 
-TEXT_MODE = 0x00                # Mode byte for default/custom text mode on MY-2K boards
-COMMIT_MODE = 0x01              # Mode byte used to force clock/calendar refresh (0x01 = Clock / Mode 2)
-COMMIT_HOLD_SEC = 0.5           # Default seconds to hold COMMIT_MODE on NOSTATION before restoring previous mode
+TEXT_MODE = 0x00                   # Mode byte for default/custom text mode on MY-2K boards
+COMMIT_MODE = 0x01                 # Mode byte used to force clock/calendar refresh (0x01 = Clock / Mode 2)
+REFRESH_REQUIRED_MODES = (0x02, 0x03)  # NOSTATION Mode 3 (0x02) and Mode 4 (0x03) need Mode 2 bounce to refresh date
+COMMIT_HOLD_SEC = 0.5              # Default seconds to hold COMMIT_MODE on NOSTATION before restoring previous mode
 COMMIT_HOLD_OPTIONS = [0.5, 0.4, 0.3, 0.2, 0.1]
-RECONNECT_SYNC_DELAY_MS = 1500  # Wait after USB reconnect so board OLED/HID init completes
-PROBE_TIMEOUT_MS = 150          # HID read timeout when probing 0x3A support
+RECONNECT_SYNC_DELAY_MS = 1500     # Wait after USB reconnect so board OLED/HID init completes
+PROBE_TIMEOUT_MS = 150             # HID read timeout when probing 0x3A support
 RESYNC_INTERVALS = [0, 1, 3, 6, 12, 24]  # Periodic background re-sync intervals in hours (0 = None)
 
 APP_NAME = "MatrixSync"
@@ -46,6 +47,7 @@ TRANSLATIONS = {
         "resync_timer": "Re-sync Timer",
         "resync_hint": "(Syncs time intermittently)",
         "sync_refresh": "Sync Refreshrate",
+        "sync_refresh_hint": "(For NOSTATION screen mode 3 and 4)",
         "interval_0": "None",
         "interval_1": "1 hour",
         "interval_3": "3 hours",
@@ -80,6 +82,7 @@ TRANSLATIONS = {
         "resync_timer": "定时同步",
         "resync_hint": "(间歇性自动同步)",
         "sync_refresh": "同步刷新率",
+        "sync_refresh_hint": "(仅适用于 NOSTATION 屏幕模式 3 和 4)",
         "interval_0": "无",
         "interval_1": "1 小时",
         "interval_3": "3 小时",
@@ -536,10 +539,11 @@ def sync_hid_paths(
     commit_hold_sec: float = COMMIT_HOLD_SEC,
 ):
     """
-    Sync RTC via 0x37 and commit via 0x3B (COMMIT_MODE).
-    When restore_mode=True (NOSTATION), reads the current mode via 0x3A first,
-    holds COMMIT_MODE for commit_hold_sec, then restores the previous mode.
-    When restore_mode=False (MY-2K boards), leaves the screen in COMMIT_MODE (Clock).
+    Sync RTC via 0x37.
+    When restore_mode=True (NOSTATION), reads the current mode via 0x3A first;
+    only bounces through COMMIT_MODE (Mode 2) and restores prev_mode if the board
+    is in Mode 3 (0x02) or Mode 4 (0x03) so calendar year/date refresh cleanly.
+    When restore_mode=False (MY-2K boards), switches to COMMIT_MODE (Clock).
     """
     commit_payload = build_mode_payload(COMMIT_MODE)
     last_mode = None
@@ -555,12 +559,16 @@ def sync_hid_paths(
                     last_mode = prev_mode
 
             device.write(time_payload)
-            time.sleep(post_time_delay)
-            device.write(commit_payload)
 
-            if restore_mode and prev_mode is not None and prev_mode != COMMIT_MODE:
-                time.sleep(commit_hold_sec)
-                device.write(build_mode_payload(prev_mode))
+            if restore_mode:
+                if prev_mode in REFRESH_REQUIRED_MODES:
+                    time.sleep(post_time_delay)
+                    device.write(commit_payload)
+                    time.sleep(commit_hold_sec)
+                    device.write(build_mode_payload(prev_mode))
+            else:
+                time.sleep(post_time_delay)
+                device.write(commit_payload)
         finally:
             device.close()
 
@@ -642,7 +650,7 @@ def sync_enabled_devices(enabled_map: dict, commit_hold_sec: float = COMMIT_HOLD
 
 
 class App:
-    WINDOW_WIDTH = 520
+    WINDOW_WIDTH = 550
     BASE_HEIGHT = 316
     ROW_HEIGHT = 30
 
@@ -731,8 +739,16 @@ class App:
             state="readonly",
             width=6,
         )
-        self.refresh_combo.pack(side="left", padx=(6, 0))
+        self.refresh_combo.pack(side="left", padx=(6, 6))
         self.refresh_combo.bind("<<ComboboxSelected>>", self.on_commit_hold_change)
+
+        self.lbl_sync_refresh_hint = ttk.Label(
+            refresh_row,
+            text=self.tr("sync_refresh_hint"),
+            font=("Segoe UI", 8),
+            foreground="#6B7280",
+        )
+        self.lbl_sync_refresh_hint.pack(side="left")
 
         lang_box = tk.Frame(top_bar, bg="#D1D5DB", bd=1)
         lang_box.pack(side="right", anchor="n")
@@ -947,6 +963,7 @@ class App:
         self.lbl_resync_timer.configure(text=self.tr("resync_timer"))
         self.lbl_resync_hint.configure(text=self.tr("resync_hint"))
         self.lbl_sync_refresh.configure(text=self.tr("sync_refresh"))
+        self.lbl_sync_refresh_hint.configure(text=self.tr("sync_refresh_hint"))
         self._refresh_resync_combo()
         self.sync_btn.configure(text=self.tr("sync_btn"))
         self.chk_startup.configure(text=self.tr("startup"))
