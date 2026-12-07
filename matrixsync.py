@@ -29,6 +29,7 @@ COMMIT_MODE = 0x01              # Mode byte used to force clock/calendar refresh
 COMMIT_HOLD_SEC = 0.5           # Seconds to hold COMMIT_MODE on NOSTATION before restoring previous mode
 RECONNECT_SYNC_DELAY_MS = 1500  # Wait after USB reconnect so board OLED/HID init completes
 PROBE_TIMEOUT_MS = 150          # HID read timeout when probing 0x3A support
+RESYNC_INTERVALS = [0, 1, 3, 6, 12, 24]  # Periodic background re-sync intervals in hours (0 = None)
 
 APP_NAME = "MatrixSync"
 MUTEX_NAME = "Local\\MatrixSync_SingleInstance_Mutex"
@@ -41,6 +42,14 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 
 TRANSLATIONS = {
     "en": {
+        "resync_timer": "Re-sync Timer",
+        "resync_hint": "(Syncs time intermittently)",
+        "interval_0": "None",
+        "interval_1": "1 hour",
+        "interval_3": "3 hours",
+        "interval_6": "6 hours",
+        "interval_12": "12 hours",
+        "interval_24": "24 hours",
         "sync_btn": "Sync Time",
         "ready": "Ready.",
         "syncing": "Syncing...",
@@ -66,6 +75,14 @@ TRANSLATIONS = {
         "tray_exit": "Exit",
     },
     "zh": {
+        "resync_timer": "定时同步",
+        "resync_hint": "(间歇性自动同步)",
+        "interval_0": "无",
+        "interval_1": "1 小时",
+        "interval_3": "3 小时",
+        "interval_6": "6 小时",
+        "interval_12": "12 小时",
+        "interval_24": "24 小时",
         "sync_btn": "同步时间",
         "ready": "就绪。",
         "syncing": "正在同步...",
@@ -346,6 +363,7 @@ def load_config():
         "start_minimized": False,
         "sync_on_start": True,
         "resync_on_wake": True,
+        "resync_interval_hours": 0,
         "enabled_devices": {},
     }
     first_run = not os.path.exists(CONFIG_FILE)
@@ -363,6 +381,8 @@ def load_config():
         for key in ("start_minimized", "sync_on_start", "resync_on_wake"):
             if key in data:
                 defaults[key] = bool(data[key])
+        if data.get("resync_interval_hours") in RESYNC_INTERVALS:
+            defaults["resync_interval_hours"] = int(data["resync_interval_hours"])
         if isinstance(data.get("enabled_devices"), dict):
             defaults["enabled_devices"] = {
                 str(k).upper(): bool(v) for k, v in data["enabled_devices"].items()
@@ -608,7 +628,7 @@ def sync_enabled_devices(enabled_map: dict):
 
 
 class App:
-    WINDOW_WIDTH = 470
+    WINDOW_WIDTH = 520
     BASE_HEIGHT = 286
     ROW_HEIGHT = 30
 
@@ -627,9 +647,11 @@ class App:
 
         self.config = load_config()
         self.lang = self.config["language"]
+        self.resync_interval_hours = self.config["resync_interval_hours"]
         self._pending_wake_job = None
         self._pending_device_job = None
         self._pending_reconnect_job = None
+        self._pending_periodic_job = None
         self._pending_reconnect_devices = {}
         self._connected_pids = set()
         self._sync_lock = threading.Lock()
@@ -643,6 +665,7 @@ class App:
         self.minimized_var = tk.BooleanVar(value=self.config["start_minimized"])
         self.sync_on_start_var = tk.BooleanVar(value=self.config["sync_on_start"])
         self.resync_wake_var = tk.BooleanVar(value=self.config["resync_on_wake"])
+        self.resync_timer_var = tk.StringVar()
 
         style = ttk.Style()
         style.configure("Big.TButton", font=("Segoe UI", 11, "bold"), padding=(10, 12))
@@ -650,11 +673,34 @@ class App:
         frame = ttk.Frame(root, padding=16)
         frame.pack(fill="both", expand=True)
 
-        # Language switcher bar above Sync Time button
-        lang_bar = ttk.Frame(frame)
-        lang_bar.pack(fill="x", pady=(0, 10))
+        # Top bar: Re-sync Timer (left) + Language switcher (right)
+        top_bar = ttk.Frame(frame)
+        top_bar.pack(fill="x", pady=(0, 10))
 
-        lang_box = tk.Frame(lang_bar, bg="#D1D5DB", bd=1)
+        timer_box = ttk.Frame(top_bar)
+        timer_box.pack(side="left")
+
+        self.lbl_resync_timer = ttk.Label(timer_box, text=self.tr("resync_timer"))
+        self.lbl_resync_timer.pack(side="left")
+
+        self.resync_combo = ttk.Combobox(
+            timer_box,
+            textvariable=self.resync_timer_var,
+            state="readonly",
+            width=8,
+        )
+        self.resync_combo.pack(side="left", padx=(6, 6))
+        self.resync_combo.bind("<<ComboboxSelected>>", self.on_resync_interval_change)
+
+        self.lbl_resync_hint = ttk.Label(
+            timer_box,
+            text=self.tr("resync_hint"),
+            font=("Segoe UI", 8),
+            foreground="#6B7280",
+        )
+        self.lbl_resync_hint.pack(side="left")
+
+        lang_box = tk.Frame(top_bar, bg="#D1D5DB", bd=1)
         lang_box.pack(side="right")
 
         self.btn_en = tk.Button(
@@ -729,6 +775,7 @@ class App:
         self.devices_frame = ttk.Frame(frame)
 
         self._update_lang_buttons()
+        self._refresh_resync_combo()
 
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
         self.root.bind("<Unmap>", self.on_unmap)
@@ -758,6 +805,9 @@ class App:
         # Initial device scan (do not fire reconnect sync on cold start)
         self.refresh_devices_async(trigger_reconnect_sync=False)
 
+        # Start periodic re-sync timer if enabled
+        self.schedule_periodic_sync()
+
         # Clock-jump fallback watcher
         threading.Thread(target=self.wake_watcher, daemon=True).start()
 
@@ -771,6 +821,35 @@ class App:
         table = TRANSLATIONS.get(self.lang, TRANSLATIONS["en"])
         template = table.get(key, TRANSLATIONS["en"].get(key, key))
         return template.format(**kwargs) if kwargs else template
+
+    def _refresh_resync_combo(self):
+        labels = [self.tr(f"interval_{h}") for h in RESYNC_INTERVALS]
+        self.resync_combo["values"] = labels
+        idx = RESYNC_INTERVALS.index(self.resync_interval_hours)
+        self.resync_combo.current(idx)
+
+    def on_resync_interval_change(self, _event=None):
+        idx = self.resync_combo.current()
+        if 0 <= idx < len(RESYNC_INTERVALS):
+            self.resync_interval_hours = RESYNC_INTERVALS[idx]
+            self.config["resync_interval_hours"] = self.resync_interval_hours
+            save_config(self.config)
+            self.schedule_periodic_sync()
+        self.resync_combo.selection_clear()
+
+    def schedule_periodic_sync(self):
+        if self._pending_periodic_job is not None:
+            self.root.after_cancel(self._pending_periodic_job)
+            self._pending_periodic_job = None
+
+        if self.resync_interval_hours > 0:
+            delay_ms = self.resync_interval_hours * 3600 * 1000
+            self._pending_periodic_job = self.root.after(delay_ms, self._execute_periodic_sync)
+
+    def _execute_periodic_sync(self):
+        self._pending_periodic_job = None
+        if self.resync_interval_hours > 0:
+            self.run_sync()
 
     def _format_status(self, key: str, data: dict) -> str:
         if key == "synced":
@@ -816,6 +895,9 @@ class App:
         save_config(self.config)
 
         self._update_lang_buttons()
+        self.lbl_resync_timer.configure(text=self.tr("resync_timer"))
+        self.lbl_resync_hint.configure(text=self.tr("resync_hint"))
+        self._refresh_resync_combo()
         self.sync_btn.configure(text=self.tr("sync_btn"))
         self.chk_startup.configure(text=self.tr("startup"))
         self.chk_minimized.configure(text=self.tr("minimized"))
@@ -982,6 +1064,7 @@ class App:
             threading.Thread(target=_revert_text, daemon=True).start()
 
     def run_sync(self):
+        self.schedule_periodic_sync()
         enabled_snapshot = dict(self.config["enabled_devices"])
 
         def _worker():
