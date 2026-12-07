@@ -24,14 +24,15 @@ FALLBACK_NAMES = {
     0x1999: "MY-2K 1999",
 }
 
-TEXT_MODE = 0x00                   # Mode byte for default/custom text mode on MY-2K boards
-COMMIT_MODE = 0x01                 # Mode byte used to force clock/calendar refresh (0x01 = Clock / Mode 2)
+TEXT_MODE = 0x00                       # Mode byte for default/custom text mode on MY-2K boards
+COMMIT_MODE = 0x01                     # Mode byte used to force clock/calendar refresh (0x01 = Clock / Mode 2)
 REFRESH_REQUIRED_MODES = (0x02, 0x03)  # NOSTATION Mode 3 (0x02) and Mode 4 (0x03) need Mode 2 bounce to refresh date
-COMMIT_HOLD_SEC = 0.5              # Default seconds to hold COMMIT_MODE on NOSTATION before restoring previous mode
+COMMIT_HOLD_SEC = 0.5                  # Default seconds to hold COMMIT_MODE on NOSTATION before restoring previous mode
 COMMIT_HOLD_OPTIONS = [0.5, 0.4, 0.3, 0.2, 0.1]
-RECONNECT_SYNC_DELAY_MS = 1500     # Wait after USB reconnect so board OLED/HID init completes
-PROBE_TIMEOUT_MS = 150             # HID read timeout when probing 0x3A support
-RESYNC_INTERVALS = [0, 1, 3, 6, 12, 24]  # Periodic background re-sync intervals in hours (0 = None)
+RECONNECT_SYNC_DELAY_MS = 1500         # Wait after USB reconnect so board OLED/HID init completes
+PROBE_TIMEOUT_MS = 150                 # HID read timeout when probing 0x3A support
+RESYNC_INTERVAL_MINUTES = [0, 30, 60, 180, 360, 720, 1440]  # Periodic background re-sync intervals in minutes (0 = None)
+DEFAULT_RESYNC_INTERVAL_MINUTES = 30
 
 APP_NAME = "MatrixSync"
 MUTEX_NAME = "Local\\MatrixSync_SingleInstance_Mutex"
@@ -49,11 +50,12 @@ TRANSLATIONS = {
         "sync_refresh": "Sync Refreshrate",
         "sync_refresh_hint": "(For NOSTATION screen mode 3 and 4)",
         "interval_0": "None",
-        "interval_1": "1 hour",
-        "interval_3": "3 hours",
-        "interval_6": "6 hours",
-        "interval_12": "12 hours",
-        "interval_24": "24 hours",
+        "interval_30": "30 minutes",
+        "interval_60": "1 hour",
+        "interval_180": "3 hours",
+        "interval_360": "6 hours",
+        "interval_720": "12 hours",
+        "interval_1440": "24 hours",
         "sync_btn": "Sync Time",
         "ready": "Ready.",
         "syncing": "Syncing...",
@@ -84,11 +86,12 @@ TRANSLATIONS = {
         "sync_refresh": "同步刷新率",
         "sync_refresh_hint": "(仅适用于 NOSTATION 屏幕模式 3 和 4)",
         "interval_0": "无",
-        "interval_1": "1 小时",
-        "interval_3": "3 小时",
-        "interval_6": "6 小时",
-        "interval_12": "12 小时",
-        "interval_24": "24 小时",
+        "interval_30": "30 分钟",
+        "interval_60": "1 小时",
+        "interval_180": "3 小时",
+        "interval_360": "6 小时",
+        "interval_720": "12 小时",
+        "interval_1440": "24 小时",
         "sync_btn": "同步时间",
         "ready": "就绪。",
         "syncing": "正在同步...",
@@ -369,7 +372,7 @@ def load_config():
         "start_minimized": False,
         "sync_on_start": True,
         "resync_on_wake": True,
-        "resync_interval_hours": 0,
+        "resync_interval_minutes": DEFAULT_RESYNC_INTERVAL_MINUTES,
         "commit_hold_sec": COMMIT_HOLD_SEC,
         "enabled_devices": {},
     }
@@ -388,8 +391,15 @@ def load_config():
         for key in ("start_minimized", "sync_on_start", "resync_on_wake"):
             if key in data:
                 defaults[key] = bool(data[key])
-        if data.get("resync_interval_hours") in RESYNC_INTERVALS:
-            defaults["resync_interval_hours"] = int(data["resync_interval_hours"])
+        if data.get("resync_interval_minutes") in RESYNC_INTERVAL_MINUTES:
+            defaults["resync_interval_minutes"] = int(data["resync_interval_minutes"])
+        elif "resync_interval_hours" in data:
+            try:
+                migrated_min = int(round(float(data["resync_interval_hours"]) * 60))
+                if migrated_min in RESYNC_INTERVAL_MINUTES:
+                    defaults["resync_interval_minutes"] = migrated_min
+            except (TypeError, ValueError):
+                pass
         if "commit_hold_sec" in data:
             try:
                 val = round(float(data["commit_hold_sec"]), 1)
@@ -669,7 +679,7 @@ class App:
 
         self.config = load_config()
         self.lang = self.config["language"]
-        self.resync_interval_hours = self.config["resync_interval_hours"]
+        self.resync_interval_minutes = self.config["resync_interval_minutes"]
         self.commit_hold_sec = self.config["commit_hold_sec"]
         self._pending_wake_job = None
         self._pending_device_job = None
@@ -714,7 +724,7 @@ class App:
             timer_row,
             textvariable=self.resync_timer_var,
             state="readonly",
-            width=8,
+            width=10,
         )
         self.resync_combo.pack(side="left", padx=(6, 6))
         self.resync_combo.bind("<<ComboboxSelected>>", self.on_resync_interval_change)
@@ -874,9 +884,9 @@ class App:
         return template.format(**kwargs) if kwargs else template
 
     def _refresh_resync_combo(self):
-        labels = [self.tr(f"interval_{h}") for h in RESYNC_INTERVALS]
+        labels = [self.tr(f"interval_{m}") for m in RESYNC_INTERVAL_MINUTES]
         self.resync_combo["values"] = labels
-        idx = RESYNC_INTERVALS.index(self.resync_interval_hours)
+        idx = RESYNC_INTERVAL_MINUTES.index(self.resync_interval_minutes)
         self.resync_combo.current(idx)
 
     def _refresh_hold_combo(self):
@@ -887,9 +897,9 @@ class App:
 
     def on_resync_interval_change(self, _event=None):
         idx = self.resync_combo.current()
-        if 0 <= idx < len(RESYNC_INTERVALS):
-            self.resync_interval_hours = RESYNC_INTERVALS[idx]
-            self.config["resync_interval_hours"] = self.resync_interval_hours
+        if 0 <= idx < len(RESYNC_INTERVAL_MINUTES):
+            self.resync_interval_minutes = RESYNC_INTERVAL_MINUTES[idx]
+            self.config["resync_interval_minutes"] = self.resync_interval_minutes
             save_config(self.config)
             self.schedule_periodic_sync()
         self.resync_combo.selection_clear()
@@ -907,13 +917,13 @@ class App:
             self.root.after_cancel(self._pending_periodic_job)
             self._pending_periodic_job = None
 
-        if self.resync_interval_hours > 0:
-            delay_ms = self.resync_interval_hours * 3600 * 1000
+        if self.resync_interval_minutes > 0:
+            delay_ms = self.resync_interval_minutes * 60 * 1000
             self._pending_periodic_job = self.root.after(delay_ms, self._execute_periodic_sync)
 
     def _execute_periodic_sync(self):
         self._pending_periodic_job = None
-        if self.resync_interval_hours > 0:
+        if self.resync_interval_minutes > 0:
             self.run_sync()
 
     def _format_status(self, key: str, data: dict) -> str:
