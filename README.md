@@ -3,7 +3,7 @@ Automated time sync for MatrixLab keyboards with OLED screens for Windows.
 <br><br>
 Coded by human with AI assistance in decompiling and analysing the keyboards' firmwares.
 <br><br>
-<img width="352" height="298" alt="스크린샷 2026-12-06 224930" src="https://github.com/user-attachments/assets/5535fac4-65c2-4061-b1c0-8b08ec9269c4" />
+<img width="388" height="321" alt="1" src="https://github.com/user-attachments/assets/40848889-5e6b-4fb4-8055-0dcd891463db" />
 <br><br>
 <b>Warning: The exe file might give you a potential virus/unrecognized program warning, which you can disable it via clicking ignore or placing the program on a dedicated folder excluded from virus scans. If this worries you, feel free to download the source code, take a look inside, and compile it yourself within your own PC. That will get rid of the warning.</b>
 <br><br>
