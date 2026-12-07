@@ -26,7 +26,8 @@ FALLBACK_NAMES = {
 
 TEXT_MODE = 0x00                # Mode byte for default/custom text mode on MY-2K boards
 COMMIT_MODE = 0x01              # Mode byte used to force clock/calendar refresh (0x01 = Clock / Mode 2)
-COMMIT_HOLD_SEC = 0.5           # Seconds to hold COMMIT_MODE on NOSTATION before restoring previous mode
+COMMIT_HOLD_SEC = 0.5           # Default seconds to hold COMMIT_MODE on NOSTATION before restoring previous mode
+COMMIT_HOLD_OPTIONS = [0.5, 0.4, 0.3, 0.2, 0.1]
 RECONNECT_SYNC_DELAY_MS = 1500  # Wait after USB reconnect so board OLED/HID init completes
 PROBE_TIMEOUT_MS = 150          # HID read timeout when probing 0x3A support
 RESYNC_INTERVALS = [0, 1, 3, 6, 12, 24]  # Periodic background re-sync intervals in hours (0 = None)
@@ -44,6 +45,7 @@ TRANSLATIONS = {
     "en": {
         "resync_timer": "Re-sync Timer",
         "resync_hint": "(Syncs time intermittently)",
+        "sync_refresh": "Sync Refreshrate",
         "interval_0": "None",
         "interval_1": "1 hour",
         "interval_3": "3 hours",
@@ -77,6 +79,7 @@ TRANSLATIONS = {
     "zh": {
         "resync_timer": "定时同步",
         "resync_hint": "(间歇性自动同步)",
+        "sync_refresh": "同步刷新率",
         "interval_0": "无",
         "interval_1": "1 小时",
         "interval_3": "3 小时",
@@ -364,6 +367,7 @@ def load_config():
         "sync_on_start": True,
         "resync_on_wake": True,
         "resync_interval_hours": 0,
+        "commit_hold_sec": COMMIT_HOLD_SEC,
         "enabled_devices": {},
     }
     first_run = not os.path.exists(CONFIG_FILE)
@@ -383,6 +387,13 @@ def load_config():
                 defaults[key] = bool(data[key])
         if data.get("resync_interval_hours") in RESYNC_INTERVALS:
             defaults["resync_interval_hours"] = int(data["resync_interval_hours"])
+        if "commit_hold_sec" in data:
+            try:
+                val = round(float(data["commit_hold_sec"]), 1)
+                if val in COMMIT_HOLD_OPTIONS:
+                    defaults["commit_hold_sec"] = val
+            except (TypeError, ValueError):
+                pass
         if isinstance(data.get("enabled_devices"), dict):
             defaults["enabled_devices"] = {
                 str(k).upper(): bool(v) for k, v in data["enabled_devices"].items()
@@ -522,11 +533,12 @@ def sync_hid_paths(
     time_payload: list,
     post_time_delay: float = 0.1,
     restore_mode: bool = False,
+    commit_hold_sec: float = COMMIT_HOLD_SEC,
 ):
     """
     Sync RTC via 0x37 and commit via 0x3B (COMMIT_MODE).
     When restore_mode=True (NOSTATION), reads the current mode via 0x3A first,
-    holds COMMIT_MODE for COMMIT_HOLD_SEC (0.5s), then restores the previous mode.
+    holds COMMIT_MODE for commit_hold_sec, then restores the previous mode.
     When restore_mode=False (MY-2K boards), leaves the screen in COMMIT_MODE (Clock).
     """
     commit_payload = build_mode_payload(COMMIT_MODE)
@@ -547,7 +559,7 @@ def sync_hid_paths(
             device.write(commit_payload)
 
             if restore_mode and prev_mode is not None and prev_mode != COMMIT_MODE:
-                time.sleep(COMMIT_HOLD_SEC)
+                time.sleep(commit_hold_sec)
                 device.write(build_mode_payload(prev_mode))
         finally:
             device.close()
@@ -573,7 +585,7 @@ def set_device_mode_by_pid(pid: int, name: str, mode: int):
         return False, "mode_failed", {"name": name, "exc": str(exc)}
 
 
-def sync_single_device_by_pid(pid: int, name: str):
+def sync_single_device_by_pid(pid: int, name: str, commit_hold_sec: float = COMMIT_HOLD_SEC):
     try:
         paths = get_paths_for_pid(pid)
         if not paths:
@@ -586,6 +598,7 @@ def sync_single_device_by_pid(pid: int, name: str):
             time_payload,
             post_time_delay=0.2 if is_nostation else 0.1,
             restore_mode=is_nostation,
+            commit_hold_sec=commit_hold_sec,
         )
         ts = now.strftime("%Y-%m-%d %H:%M:%S")
         entries = [(name, prev_mode if is_nostation else None)]
@@ -594,7 +607,7 @@ def sync_single_device_by_pid(pid: int, name: str):
         return False, "sync_failed_one", {"name": name, "exc": str(exc)}
 
 
-def sync_enabled_devices(enabled_map: dict):
+def sync_enabled_devices(enabled_map: dict, commit_hold_sec: float = COMMIT_HOLD_SEC):
     try:
         devices = discover_matrix_devices()
         if not devices:
@@ -615,6 +628,7 @@ def sync_enabled_devices(enabled_map: dict):
                 time_payload,
                 post_time_delay=0.2 if is_nostation else 0.1,
                 restore_mode=is_nostation,
+                commit_hold_sec=commit_hold_sec,
             )
             entries.append((dev["name"], prev_mode if is_nostation else None))
 
@@ -629,7 +643,7 @@ def sync_enabled_devices(enabled_map: dict):
 
 class App:
     WINDOW_WIDTH = 520
-    BASE_HEIGHT = 286
+    BASE_HEIGHT = 316
     ROW_HEIGHT = 30
 
     def __init__(self, root: tk.Tk):
@@ -648,6 +662,7 @@ class App:
         self.config = load_config()
         self.lang = self.config["language"]
         self.resync_interval_hours = self.config["resync_interval_hours"]
+        self.commit_hold_sec = self.config["commit_hold_sec"]
         self._pending_wake_job = None
         self._pending_device_job = None
         self._pending_reconnect_job = None
@@ -666,6 +681,7 @@ class App:
         self.sync_on_start_var = tk.BooleanVar(value=self.config["sync_on_start"])
         self.resync_wake_var = tk.BooleanVar(value=self.config["resync_on_wake"])
         self.resync_timer_var = tk.StringVar()
+        self.commit_hold_var = tk.StringVar()
 
         style = ttk.Style()
         style.configure("Big.TButton", font=("Segoe UI", 11, "bold"), padding=(10, 12))
@@ -673,18 +689,21 @@ class App:
         frame = ttk.Frame(root, padding=16)
         frame.pack(fill="both", expand=True)
 
-        # Top bar: Re-sync Timer (left) + Language switcher (right)
+        # Top bar: stacked Re-sync Timer + Sync Refreshrate (left), Language switcher (top-right)
         top_bar = ttk.Frame(frame)
         top_bar.pack(fill="x", pady=(0, 10))
 
-        timer_box = ttk.Frame(top_bar)
-        timer_box.pack(side="left")
+        left_controls = ttk.Frame(top_bar)
+        left_controls.pack(side="left", anchor="n")
 
-        self.lbl_resync_timer = ttk.Label(timer_box, text=self.tr("resync_timer"))
+        timer_row = ttk.Frame(left_controls)
+        timer_row.pack(anchor="w")
+
+        self.lbl_resync_timer = ttk.Label(timer_row, text=self.tr("resync_timer"))
         self.lbl_resync_timer.pack(side="left")
 
         self.resync_combo = ttk.Combobox(
-            timer_box,
+            timer_row,
             textvariable=self.resync_timer_var,
             state="readonly",
             width=8,
@@ -693,15 +712,30 @@ class App:
         self.resync_combo.bind("<<ComboboxSelected>>", self.on_resync_interval_change)
 
         self.lbl_resync_hint = ttk.Label(
-            timer_box,
+            timer_row,
             text=self.tr("resync_hint"),
             font=("Segoe UI", 8),
             foreground="#6B7280",
         )
         self.lbl_resync_hint.pack(side="left")
 
+        refresh_row = ttk.Frame(left_controls)
+        refresh_row.pack(anchor="w", pady=(6, 0))
+
+        self.lbl_sync_refresh = ttk.Label(refresh_row, text=self.tr("sync_refresh"))
+        self.lbl_sync_refresh.pack(side="left")
+
+        self.refresh_combo = ttk.Combobox(
+            refresh_row,
+            textvariable=self.commit_hold_var,
+            state="readonly",
+            width=6,
+        )
+        self.refresh_combo.pack(side="left", padx=(6, 0))
+        self.refresh_combo.bind("<<ComboboxSelected>>", self.on_commit_hold_change)
+
         lang_box = tk.Frame(top_bar, bg="#D1D5DB", bd=1)
-        lang_box.pack(side="right")
+        lang_box.pack(side="right", anchor="n")
 
         self.btn_en = tk.Button(
             lang_box,
@@ -776,6 +810,7 @@ class App:
 
         self._update_lang_buttons()
         self._refresh_resync_combo()
+        self._refresh_hold_combo()
 
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
         self.root.bind("<Unmap>", self.on_unmap)
@@ -828,6 +863,12 @@ class App:
         idx = RESYNC_INTERVALS.index(self.resync_interval_hours)
         self.resync_combo.current(idx)
 
+    def _refresh_hold_combo(self):
+        labels = [f"{sec:.1f}s" for sec in COMMIT_HOLD_OPTIONS]
+        self.refresh_combo["values"] = labels
+        idx = COMMIT_HOLD_OPTIONS.index(self.commit_hold_sec)
+        self.refresh_combo.current(idx)
+
     def on_resync_interval_change(self, _event=None):
         idx = self.resync_combo.current()
         if 0 <= idx < len(RESYNC_INTERVALS):
@@ -836,6 +877,14 @@ class App:
             save_config(self.config)
             self.schedule_periodic_sync()
         self.resync_combo.selection_clear()
+
+    def on_commit_hold_change(self, _event=None):
+        idx = self.refresh_combo.current()
+        if 0 <= idx < len(COMMIT_HOLD_OPTIONS):
+            self.commit_hold_sec = COMMIT_HOLD_OPTIONS[idx]
+            self.config["commit_hold_sec"] = self.commit_hold_sec
+            save_config(self.config)
+        self.refresh_combo.selection_clear()
 
     def schedule_periodic_sync(self):
         if self._pending_periodic_job is not None:
@@ -897,6 +946,7 @@ class App:
         self._update_lang_buttons()
         self.lbl_resync_timer.configure(text=self.tr("resync_timer"))
         self.lbl_resync_hint.configure(text=self.tr("resync_hint"))
+        self.lbl_sync_refresh.configure(text=self.tr("sync_refresh"))
         self._refresh_resync_combo()
         self.sync_btn.configure(text=self.tr("sync_btn"))
         self.chk_startup.configure(text=self.tr("startup"))
@@ -1013,6 +1063,7 @@ class App:
             return
 
         enabled_map = dict(self.config["enabled_devices"])
+        hold_sec = self.commit_hold_sec
         targets = [
             (pid, name)
             for pid_key, (pid, name) in pending.items()
@@ -1025,7 +1076,7 @@ class App:
             with self._sync_lock:
                 for pid, name in targets:
                     self.root.after(0, lambda n=name: self.set_status_state("syncing_one", {"name": n}))
-                    _, key, data = sync_single_device_by_pid(pid, name)
+                    _, key, data = sync_single_device_by_pid(pid, name, commit_hold_sec=hold_sec)
                     self.root.after(0, lambda k=key, d=data: self.set_status_state(k, d))
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -1048,10 +1099,12 @@ class App:
         save_config(self.config)
 
         if is_on:
+            hold_sec = self.commit_hold_sec
+
             def _sync_one():
                 with self._sync_lock:
                     self.root.after(0, lambda: self.set_status_state("syncing_one", {"name": name}))
-                    _, key, data = sync_single_device_by_pid(pid, name)
+                    _, key, data = sync_single_device_by_pid(pid, name, commit_hold_sec=hold_sec)
                     self.root.after(0, lambda k=key, d=data: self.set_status_state(k, d))
 
             threading.Thread(target=_sync_one, daemon=True).start()
@@ -1066,13 +1119,16 @@ class App:
     def run_sync(self):
         self.schedule_periodic_sync()
         enabled_snapshot = dict(self.config["enabled_devices"])
+        hold_sec = self.commit_hold_sec
 
         def _worker():
             if not self._sync_lock.acquire(blocking=False):
                 return
             try:
                 self.root.after(0, lambda: self.set_status_state("syncing"))
-                _, key, data, devices = sync_enabled_devices(enabled_snapshot)
+                _, key, data, devices = sync_enabled_devices(
+                    enabled_snapshot, commit_hold_sec=hold_sec
+                )
                 self.root.after(0, lambda k=key, d=data: self.set_status_state(k, d))
                 if devices is not None:
                     self.root.after(0, lambda d=devices: self.refresh_devices(d))
