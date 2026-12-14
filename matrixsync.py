@@ -31,7 +31,7 @@ COMMIT_HOLD_SEC = 0.5                  # Default seconds to hold COMMIT_MODE on 
 COMMIT_HOLD_OPTIONS = [0.5, 0.4, 0.3, 0.2, 0.1]
 RECONNECT_SYNC_DELAY_MS = 1500         # Wait after USB reconnect so board OLED/HID init completes
 PROBE_TIMEOUT_MS = 150                 # HID read timeout when probing 0x3A support
-RESYNC_INTERVAL_MINUTES = [0, 30, 60, 180, 360, 720, 1440]  # Periodic background re-sync intervals in minutes (0 = None)
+RESYNC_INTERVAL_MINUTES = [0, 15, 30, 60, 180, 360, 720, 1440]  # Periodic background re-sync intervals in minutes (0 = None)
 DEFAULT_RESYNC_INTERVAL_MINUTES = 30
 
 APP_NAME = "MatrixSync"
@@ -50,6 +50,7 @@ TRANSLATIONS = {
         "sync_refresh": "Sync Refreshrate",
         "sync_refresh_hint": "(For NOSTATION screen mode 3 and 4)",
         "interval_0": "None",
+        "interval_15": "15 minutes",
         "interval_30": "30 minutes",
         "interval_60": "1 hour",
         "interval_180": "3 hours",
@@ -86,6 +87,7 @@ TRANSLATIONS = {
         "sync_refresh": "同步刷新率",
         "sync_refresh_hint": "(仅适用于 NOSTATION 屏幕模式 3 和 4)",
         "interval_0": "无",
+        "interval_15": "15 分钟",
         "interval_30": "30 分钟",
         "interval_60": "1 小时",
         "interval_180": "3 小时",
